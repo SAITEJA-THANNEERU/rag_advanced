@@ -8,13 +8,12 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 load_dotenv()
 
 JWT_SECRET = os.getenv("RAG_INTERNAL_JWT_SECRET")
-
 JWT_ALGORITHM = "HS256"
+
 EXPECTED_ISSUER = "factoryops-express"
 EXPECTED_AUDIENCE = "factoryops-rag"
 
 bearer_scheme = HTTPBearer(auto_error=False)
-
 
 if not JWT_SECRET:
     raise RuntimeError("RAG_INTERNAL_JWT_SECRET is missing")
@@ -29,25 +28,32 @@ def verify_token(
             detail="Missing authorization token"
         )
 
-    token = credentials.credentials
-
     try:
         payload = jwt.decode(
-            token,
+            credentials.credentials,
             JWT_SECRET,
             algorithms=[JWT_ALGORITHM],
             issuer=EXPECTED_ISSUER,
             audience=EXPECTED_AUDIENCE,
             options={
                 "require": [
-                    "exp", "iat", "sub", "role",
-                    "factory_id", "iss", "aud"
+                    "exp",
+                    "iat",
+                    "sub",
+                    "role",
+                    "factory_id",
+                    "factory_scope",
+                    "query_scope",
+                    "iss",
+                    "aud"
                 ]
             }
         )
 
         role = payload["role"]
         factory_id = payload["factory_id"]
+        factory_scope = payload["factory_scope"]
+        query_scope = payload["query_scope"]
 
         allowed_roles = {
             "SUPER_ADMIN",
@@ -58,19 +64,64 @@ def verify_token(
         }
 
         if role not in allowed_roles:
-            raise HTTPException(status_code=403, detail="Unauthorized role")
+            raise HTTPException(
+                status_code=403,
+                detail="Unauthorized role"
+            )
 
-        if role != "SUPER_ADMIN" and not factory_id:
-            raise HTTPException(status_code=403, detail="Factory assignment required")
+        if factory_scope not in {"GLOBAL", "SINGLE_FACTORY"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid factory scope"
+            )
+
+        if query_scope not in {"GENERAL", "PERSONAL"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid query scope"
+            )
+
+        if role == "SUPER_ADMIN":
+
+            if factory_scope == "GLOBAL" and factory_id is not None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Invalid global factory context"
+                )
+
+            if factory_scope == "SINGLE_FACTORY" and not factory_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Factory assignment required"
+                )
+
+        else:
+
+            if factory_scope != "SINGLE_FACTORY" or not factory_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Factory assignment required"
+                )
 
         return {
             "user_id": payload["sub"],
             "role": role,
-            "factory_id": factory_id
+            "factory_id": factory_id,
+            "factory_scope": factory_scope,
+            "query_scope": query_scope,
+            "user_name": payload.get("user_name"),
+            "user_email": payload.get("user_email"),
+            "profile_id": payload.get("profile_id")
         }
 
     except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token expired")
+        raise HTTPException(
+            status_code=401,
+            detail="Token expired"
+        )
 
     except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid authentication token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication token"
+        )

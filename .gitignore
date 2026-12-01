@@ -28,3 +28,5 @@ vectorstore/
 vectorstore/*
 !vectorstore/index.faiss
 !vectorstore/index.pkl
+
+generate_test_token.py

@@ -145,11 +145,7 @@ def chat(
 
             "chat_history": chat_history[-10:],
 
-            "user": {
-                "user_id": user_id,
-                "role": role,
-                "factory_id": factory_id
-            }
+            "user": user
 
         })
 

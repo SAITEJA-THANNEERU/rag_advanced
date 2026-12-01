@@ -75,6 +75,21 @@ intent_prompt = ChatPromptTemplate.from_messages([
 
         Never classify a request for current database records
         as DOCUMENT merely because the topic is also documented.
+        IMPORTANT PERSONAL DATA RULE:
+
+Questions asking about records belonging to the authenticated
+user must be classified as LIVE_DATA.
+
+Examples:
+
+- How many incidents have I reported?
+- Show my reported incidents.
+- Which incidents did I create?
+- Show my assigned work orders.
+- How many maintenance tasks are assigned to me?
+
+These questions require current database records.
+Never classify them as DOCUMENT or GENERAL.
 
         ==========================================
         HISTORY
