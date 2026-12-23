@@ -1,5 +1,4 @@
 import argparse
-import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -8,8 +7,8 @@ from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
     RecursiveCharacterTextSplitter,
 )
-from langchain_huggingface import HuggingFaceEmbeddings
 
+from src.config import get_embeddings
 from src.supabase_client import supabase
 
 
@@ -20,8 +19,6 @@ from src.supabase_client import supabase
 load_dotenv()
 
 DATA_DIR = Path("data/factoryops")
-
-EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 BATCH_SIZE = 50
 
@@ -40,22 +37,10 @@ ALLOWED_ROLES = [
 
 
 # =====================================================
-# INITIALIZE EMBEDDINGS
-# =====================================================
-
-print("Initializing embedding model...")
-
-embeddings = HuggingFaceEmbeddings(
-    model_name=EMBEDDING_MODEL
-)
-
-
-# =====================================================
 # MARKDOWN DOCUMENT LOADING
 # =====================================================
 
 def load_markdown_documents():
-
     files = sorted(DATA_DIR.glob("*.md"))
 
     if not files:
@@ -66,10 +51,7 @@ def load_markdown_documents():
     documents = []
 
     for file_path in files:
-
-        content = file_path.read_text(
-            encoding="utf-8"
-        )
+        content = file_path.read_text(encoding="utf-8")
 
         if not content.strip():
             print(f"Skipping empty file: {file_path.name}")
@@ -99,7 +81,6 @@ def load_markdown_documents():
 # =====================================================
 
 def split_documents(documents):
-
     header_splitter = MarkdownHeaderTextSplitter(
         headers_to_split_on=[
             ("#", "section"),
@@ -112,32 +93,19 @@ def split_documents(documents):
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
-        separators=[
-            "\n\n",
-            "\n",
-            ". ",
-            " ",
-            "",
-        ],
+        separators=["\n\n", "\n", ". ", " ", ""],
         add_start_index=True,
     )
 
     all_chunks = []
 
     for document in documents:
-
-        sections = header_splitter.split_text(
-            document.page_content
-        )
+        sections = header_splitter.split_text(document.page_content)
 
         for section in sections:
-
-            section_chunks = text_splitter.split_documents(
-                [section]
-            )
+            section_chunks = text_splitter.split_documents([section])
 
             for chunk in section_chunks:
-
                 metadata = {
                     **document.metadata,
                     **chunk.metadata,
@@ -158,7 +126,6 @@ def split_documents(documents):
                 })
 
                 chunk.metadata = metadata
-
                 all_chunks.append(chunk)
 
     print(f"\nTotal chunks generated: {len(all_chunks)}")
@@ -171,14 +138,11 @@ def split_documents(documents):
 # =====================================================
 
 def get_existing_factoryops_ids():
-
     existing_ids = []
-
     start = 0
     page_size = 500
 
     while True:
-
         response = (
             supabase.table("rag_documents")
             .select("id, metadata")
@@ -189,9 +153,7 @@ def get_existing_factoryops_ids():
         rows = response.data or []
 
         for row in rows:
-
             metadata = row.get("metadata") or {}
-
             if metadata.get("corpus") == "factoryops":
                 existing_ids.append(row["id"])
 
@@ -208,26 +170,19 @@ def get_existing_factoryops_ids():
 # =====================================================
 
 def upload_chunks(chunks, replace=False):
-
     existing_ids = get_existing_factoryops_ids()
 
     if existing_ids and not replace:
-
         raise RuntimeError(
             f"Found {len(existing_ids)} existing FactoryOps chunks. "
             "Use --replace to replace them intentionally."
         )
 
     if existing_ids and replace:
-
-        print(
-            f"Replacing {len(existing_ids)} existing FactoryOps chunks..."
-        )
+        print(f"Replacing {len(existing_ids)} existing FactoryOps chunks...")
 
         for i in range(0, len(existing_ids), BATCH_SIZE):
-
             batch_ids = existing_ids[i:i + BATCH_SIZE]
-
             (
                 supabase.table("rag_documents")
                 .delete()
@@ -235,28 +190,23 @@ def upload_chunks(chunks, replace=False):
                 .execute()
             )
 
+    # Reuse the shared CPU singleton instead of loading a second model copy
+    embeddings = get_embeddings()
     uploaded = 0
 
     for i in range(0, len(chunks), BATCH_SIZE):
-
         batch = chunks[i:i + BATCH_SIZE]
-
-        texts = [
-            chunk.page_content
-            for chunk in batch
-        ]
-
+        texts = [chunk.page_content for chunk in batch]
         vectors = embeddings.embed_documents(texts)
 
-        records = []
-
-        for chunk, vector in zip(batch, vectors):
-
-            records.append({
+        records = [
+            {
                 "content": chunk.page_content,
                 "metadata": chunk.metadata,
                 "embedding": vector,
-            })
+            }
+            for chunk, vector in zip(batch, vectors)
+        ]
 
         response = (
             supabase.table("rag_documents")
@@ -265,13 +215,9 @@ def upload_chunks(chunks, replace=False):
         )
 
         uploaded += len(response.data or [])
-
-        print(
-            f"Uploaded {uploaded}/{len(chunks)} chunks"
-        )
+        print(f"Uploaded {uploaded}/{len(chunks)} chunks")
 
     print("\nFactoryOps ingestion completed successfully!")
-
     print(f"Total chunks uploaded: {uploaded}")
 
 
@@ -280,15 +226,12 @@ def upload_chunks(chunks, replace=False):
 # =====================================================
 
 def main():
-
     parser = argparse.ArgumentParser()
-
     parser.add_argument(
         "--replace",
         action="store_true",
         help="Replace previously ingested FactoryOps documents."
     )
-
     args = parser.parse_args()
 
     print("\n====================================")
@@ -296,13 +239,8 @@ def main():
     print("====================================\n")
 
     documents = load_markdown_documents()
-
     chunks = split_documents(documents)
-
-    upload_chunks(
-        chunks,
-        replace=args.replace
-    )
+    upload_chunks(chunks, replace=args.replace)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,4 @@
+# Optional local UI & PDF tooling (NOT required by production api.py on Render)
+streamlit
+requests
+pypdf

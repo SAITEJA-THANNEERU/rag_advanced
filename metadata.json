@@ -1,0 +1,5 @@
+{
+  "name": "Advanced RAG Chatbot",
+  "description": "FactoryOps conversational RAG chatbot with RBAC-scoped live operational data queries and knowledge base retrieval.",
+  "requestFramePermissions": []
+}

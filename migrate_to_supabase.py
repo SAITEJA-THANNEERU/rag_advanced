@@ -1,20 +1,23 @@
 from dotenv import load_dotenv
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+
+from src.config import get_embeddings
 from src.supabase_client import supabase
 
 load_dotenv()
 
-# 1. Load the existing FAISS database
+# 1. Initialize the shared CPU embedding singleton ONCE
+#    (previously instantiated separately for FAISS and embed_documents)
+embeddings = get_embeddings()
+
+# 2. Load the existing FAISS database using the shared embedding instance
 vectorstore = FAISS.load_local(
     "vectorstore",
-    HuggingFaceEmbeddings(
-        model_name="sentence-transformers/all-MiniLM-L6-v2"
-    ),
+    embeddings,
     allow_dangerous_deserialization=True
 )
 
-# 2. Extract existing document chunks
+# 3. Extract existing document chunks
 documents = list(vectorstore.docstore._dict.values())
 
 print(f"Total document chunks found: {len(documents)}")
@@ -22,7 +25,7 @@ print(f"Total document chunks found: {len(documents)}")
 if not documents:
     raise ValueError("No documents found in FAISS.")
 
-# 3. Prevent accidental duplicate migration
+# 4. Prevent accidental duplicate migration
 existing = (
     supabase.table("rag_documents")
     .select("id")
@@ -36,38 +39,32 @@ if existing.data:
         "Migration stopped to prevent duplicates."
     )
 
-# 4. Generate embeddings
-embeddings = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-MiniLM-L6-v2"
-)
-
-texts = [doc.page_content for doc in documents]
-
-vectors = embeddings.embed_documents(texts)
-
-# 5. Prepare Supabase records
-records = []
-
-for doc, vector in zip(documents, vectors):
-    records.append({
-        "content": doc.page_content,
-        "metadata": doc.metadata,
-        "embedding": vector
-    })
-
-# 6. Insert records in batches
+# 5. Generate embeddings in batches to reduce peak RAM usage
 batch_size = 50
+uploaded = 0
 
-for i in range(0, len(records), batch_size):
-    batch = records[i:i + batch_size]
+for i in range(0, len(documents), batch_size):
+    batch_docs = documents[i:i + batch_size]
+    texts = [doc.page_content for doc in batch_docs]
+    vectors = embeddings.embed_documents(texts)
+
+    records = [
+        {
+            "content": doc.page_content,
+            "metadata": doc.metadata,
+            "embedding": vector,
+        }
+        for doc, vector in zip(batch_docs, vectors)
+    ]
 
     response = (
         supabase.table("rag_documents")
-        .insert(batch)
+        .insert(records)
         .execute()
     )
 
-    print(f"Uploaded {len(response.data)} chunks.")
+    uploaded += len(response.data or [])
+    print(f"Uploaded {uploaded}/{len(documents)} chunks.")
 
 print("Migration completed successfully!")
-print(f"Total chunks migrated: {len(records)}")
+print(f"Total chunks migrated: {uploaded}")

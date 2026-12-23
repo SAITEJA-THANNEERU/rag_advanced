@@ -79,9 +79,6 @@ TABLE_COLUMNS = {
 }
 
 
-# Columns used for lightweight listing responses.
-# These are intentionally smaller than TABLE_COLUMNS.
-
 LISTING_COLUMNS = {
     "machines": [
         "machine_id", "machine_name", "status",
@@ -261,7 +258,6 @@ SPARE_PARTS_LIST_LIMIT = 25
 DEFAULT_PAGE_SIZE = 500
 MAX_PAGE_SIZE = 1000
 
-# Compatibility aliases for pipeline implementations.
 DEFAULT_LIMIT = DEFAULT_LIST_LIMIT
 MACHINE_LIMIT = MACHINE_LIST_LIMIT
 SPARE_PARTS_LIMIT = SPARE_PARTS_LIST_LIMIT
@@ -285,11 +281,6 @@ DEFAULT_LIMITS = {
 # ============================================================
 
 def _validate_user(user, table):
-    """
-    Validate authenticated identity, role, table permissions,
-    factory scope and query scope.
-    """
-
     if not isinstance(user, dict):
         raise PermissionError("Invalid user context.")
 
@@ -307,10 +298,8 @@ def _validate_user(user, table):
     if query_scope not in {"GENERAL", "PERSONAL"}:
         raise PermissionError("Invalid query scope.")
 
-    # Validate role and table access.
     factory_id = authorize_table_access(user, table)
 
-    # Super Admin authorization.
     if role == "SUPER_ADMIN":
 
         if factory_scope == "GLOBAL":
@@ -330,7 +319,6 @@ def _validate_user(user, table):
         else:
             raise PermissionError("Invalid Super Admin factory scope.")
 
-    # Other roles must have a single factory assignment.
     else:
 
         if factory_scope != "SINGLE_FACTORY":
@@ -341,7 +329,6 @@ def _validate_user(user, table):
         if not isinstance(factory_id, str) or not factory_id.strip():
             raise PermissionError("Factory assignment required.")
 
-    # Technician-specific table permissions.
     if role == "TECHNICIAN":
 
         if table not in TECHNICIAN_ALLOWED_TABLES:
@@ -357,8 +344,6 @@ def _validate_user(user, table):
 # ============================================================
 
 def _validate_filters(table, filters):
-    """Validate filters against the table-specific allowlist."""
-
     if filters is None:
         return {}
 
@@ -395,22 +380,6 @@ def _build_authorized_query(
     columns=None,
     count=None
 ):
-    """
-    Build a Supabase query with mandatory authorization filters.
-
-    GENERAL:
-        Factory-wide access to role-permitted records.
-
-    PERSONAL incidents:
-        Exact reported_by_user_id matching.
-
-    PERSONAL technician maintenance/work orders:
-        Exact technician_id matching.
-
-    GLOBAL Super Admin:
-        No factory filter, only when explicitly authorized.
-    """
-
     if table not in TABLE_COLUMNS:
         raise ValueError(f"Table not allowed: {table}")
 
@@ -420,7 +389,6 @@ def _build_authorized_query(
 
     selected_columns = columns or TABLE_COLUMNS[table]
 
-    # Prevent arbitrary column selection.
     if not isinstance(selected_columns, (list, tuple)):
         raise ValueError("Invalid selected columns.")
 
@@ -431,13 +399,9 @@ def _build_authorized_query(
         raise ValueError("Unauthorized column selection.")
 
     query = supabase.table(table).select(
-    ",".join(selected_columns),
-    count=count
-)
-
-    # --------------------------------------------------------
-    # FACTORY SCOPE
-    # --------------------------------------------------------
+        ",".join(selected_columns),
+        count=count
+    )
 
     if factory_id is not None:
 
@@ -451,10 +415,6 @@ def _build_authorized_query(
         raise PermissionError(
             "Unscoped database query is not authorized."
         )
-
-    # --------------------------------------------------------
-    # PERSONAL / GENERAL QUERY SCOPE
-    # --------------------------------------------------------
 
     query_scope = user.get("query_scope")
 
@@ -492,7 +452,6 @@ def _build_authorized_query(
                     "Technician access denied."
                 )
 
-        # Notifications are always recipient-specific.
         if table == "notifications":
 
             query = query.eq(
@@ -503,10 +462,6 @@ def _build_authorized_query(
     else:
 
         raise PermissionError("Invalid query scope.")
-
-    # --------------------------------------------------------
-    # ADDITIONAL USER-REQUESTED FILTERS
-    # --------------------------------------------------------
 
     for column, value in filters.items():
 
@@ -539,8 +494,6 @@ def query_factory_table(
     offset=0,
     columns=None
 ):
-    """Fetch authorized records with bounded pagination."""
-
     try:
         limit = int(limit)
         offset = int(offset)
@@ -573,12 +526,6 @@ def get_all_authorized_records(
     page_size=DEFAULT_PAGE_SIZE,
     columns=None
 ):
-    """
-    Retrieve all accessible records using pagination.
-
-    Authorization is reapplied on every page.
-    """
-
     try:
         page_size = int(page_size)
 
@@ -609,16 +556,13 @@ def get_all_authorized_records(
         offset += page_size
 
     return all_records
-# ============================# ============================================================
+
+
+# ============================================================
 # 8. EXACT AUTHORIZED RECORD COUNT
 # ============================================================
 
 def get_authorized_count(user, table, filters=None):
-    """
-    Return the exact number of authorized records using
-    Supabase/PostgREST exact count.
-    """
-
     if table not in TABLE_COLUMNS:
         raise ValueError(f"Table not allowed: {table}")
 
@@ -642,6 +586,8 @@ def get_authorized_count(user, table, filters=None):
     response = query.limit(1).execute()
 
     return response.count or 0
+
+
 # ============================================================
 # 9. OPTIMIZED PAGINATED LISTING
 # ============================================================
@@ -653,18 +599,6 @@ def query_paginated_listing(
     limit=None,
     offset=0
 ):
-    """
-    Return a lightweight listing response.
-
-    Output:
-    {
-        "total_authorized_records": int,
-        "returned_records_count": int,
-        "is_limited": bool,
-        "records": [...]
-    }
-    """
-
     if table not in TABLE_COLUMNS:
         raise ValueError(f"Table not allowed: {table}")
 
@@ -686,14 +620,12 @@ def query_paginated_listing(
     limit = max(1, min(limit, MAX_LIST_LIMIT))
     offset = max(0, offset)
 
-    # Exact count of authorized records.
     total_count = get_authorized_count(
         user=user,
         table=table,
         filters=filters
     )
 
-    # Lightweight selected columns.
     columns = LISTING_COLUMNS[table]
 
     query = _build_authorized_query(
@@ -703,7 +635,6 @@ def query_paginated_listing(
         columns=columns
     )
 
-    # Order recent records first.
     order_column = RECENT_ORDER_COLUMN.get(table)
 
     if order_column:
@@ -734,15 +665,10 @@ def query_paginated_listing(
 # ============================================================
 
 def get_machine_count(user):
-
-    return get_authorized_count(
-        user,
-        "machines"
-    )
+    return get_authorized_count(user, "machines")
 
 
 def get_machine_details(user, machine_id):
-
     machine_id = str(machine_id).strip().upper()
 
     records = query_factory_table(
@@ -756,7 +682,6 @@ def get_machine_details(user, machine_id):
 
 
 def get_all_machines(user, limit=100):
-
     return query_factory_table(
         user=user,
         table="machines",
@@ -769,7 +694,6 @@ def get_all_machines(user, limit=100):
 # ============================================================
 
 def get_production_records(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="production_records",
@@ -779,7 +703,6 @@ def get_production_records(user, filters=None, limit=100):
 
 
 def _safe_number(value):
-
     if value is None:
         return 0
 
@@ -791,12 +714,6 @@ def _safe_number(value):
 
 
 def get_production_summary(user, filters=None):
-    """
-    Calculate totals from all authorized production records.
-
-    Only required numeric columns are downloaded.
-    """
-
     summary_columns = [
         "production_id",
         "planned_units",
@@ -828,7 +745,6 @@ def get_production_summary(user, filters=None):
     }
 
     for field in numeric_fields:
-
         summary[field] = sum(
             _safe_number(record.get(field))
             for record in records
@@ -868,7 +784,6 @@ def get_production_summary(user, filters=None):
 # ============================================================
 
 def get_incidents(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="incidents",
@@ -878,16 +793,6 @@ def get_incidents(user, filters=None, limit=100):
 
 
 def get_my_incidents(user, limit=100):
-    """
-    Retrieve incidents reported by the authenticated user.
-
-    The signed JWT must already contain query_scope=PERSONAL.
-
-    This function never changes the authenticated user's scope.
-    Historical incidents with NULL reporter IDs are not attributed
-    to any user.
-    """
-
     if not isinstance(user, dict):
         raise PermissionError("Invalid user context.")
 
@@ -904,7 +809,6 @@ def get_my_incidents(user, limit=100):
 
 
 def get_unresolved_incidents(user, limit=200):
-
     return query_factory_table(
         user=user,
         table="incidents",
@@ -916,7 +820,6 @@ def get_unresolved_incidents(user, limit=200):
 
 
 def get_unresolved_incident_count(user):
-
     return get_authorized_count(
         user=user,
         table="incidents",
@@ -931,7 +834,6 @@ def get_unresolved_incident_count(user):
 # ============================================================
 
 def get_maintenance_records(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="maintenance_records",
@@ -945,7 +847,6 @@ def get_maintenance_records(user, filters=None, limit=100):
 # ============================================================
 
 def get_work_orders(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="work_orders",
@@ -955,7 +856,6 @@ def get_work_orders(user, filters=None, limit=100):
 
 
 def get_open_work_orders(user, limit=200):
-
     return query_factory_table(
         user=user,
         table="work_orders",
@@ -967,7 +867,6 @@ def get_open_work_orders(user, limit=200):
 
 
 def get_all_open_work_orders(user):
-
     return get_all_authorized_records(
         user=user,
         table="work_orders",
@@ -978,7 +877,6 @@ def get_all_open_work_orders(user):
 
 
 def get_open_work_order_count(user):
-
     return get_authorized_count(
         user=user,
         table="work_orders",
@@ -993,7 +891,6 @@ def get_open_work_order_count(user):
 # ============================================================
 
 def get_spare_parts(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="spare_parts",
@@ -1007,7 +904,6 @@ def get_spare_parts(user, filters=None, limit=100):
 # ============================================================
 
 def get_notifications(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="notifications",
@@ -1021,7 +917,6 @@ def get_notifications(user, filters=None, limit=100):
 # ============================================================
 
 def get_data_quality_metrics(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="data_quality_metrics",
@@ -1035,7 +930,6 @@ def get_data_quality_metrics(user, filters=None, limit=100):
 # ============================================================
 
 def get_sops(user, filters=None, limit=100):
-
     return query_factory_table(
         user=user,
         table="sops",

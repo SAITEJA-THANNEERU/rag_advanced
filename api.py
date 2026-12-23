@@ -1,10 +1,8 @@
-
-import os
+from collections import OrderedDict
+from typing import List
 
 from dotenv import load_dotenv
 load_dotenv()
-
-from typing import Dict, List
 
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,10 +39,13 @@ app.add_middleware(
 
 
 # ==========================================
-# CONVERSATION HISTORY
+# BOUNDED CONVERSATION HISTORY
 # ==========================================
 
-store: Dict[str, List] = {}
+MAX_SESSIONS = 100
+MAX_MESSAGES_PER_SESSION = 20
+
+store: OrderedDict[str, List] = OrderedDict()
 
 
 # ==========================================
@@ -130,7 +131,11 @@ def chat(
         session_key = f"{user_id}:{request.session_id}"
 
         if session_key not in store:
+            if len(store) >= MAX_SESSIONS:
+                store.popitem(last=False)
             store[session_key] = []
+        else:
+            store.move_to_end(session_key)
 
         chat_history = store[session_key]
 
@@ -140,26 +145,20 @@ def chat(
         # ----------------------------------
 
         answer = rag_chain.invoke({
-
             "input": question,
-
             "chat_history": chat_history[-10:],
-
             "user": user
-
         })
 
         # ----------------------------------
-        # 5. Update conversation history
+        # 5. Update bounded conversation history
         # ----------------------------------
 
-        chat_history.append(
-            HumanMessage(content=question)
-        )
+        chat_history.append(HumanMessage(content=question))
+        chat_history.append(AIMessage(content=answer))
 
-        chat_history.append(
-            AIMessage(content=answer)
-        )
+        if len(chat_history) > MAX_MESSAGES_PER_SESSION:
+            store[session_key] = chat_history[-MAX_MESSAGES_PER_SESSION:]
 
         # ----------------------------------
         # 6. Return response
@@ -175,9 +174,7 @@ def chat(
         raise
 
     except Exception as e:
-
         print("Error processing chat request:", str(e))
-
         raise HTTPException(
             status_code=500,
             detail="Error processing your question"
@@ -193,11 +190,8 @@ def clear_history(
     session_id: str,
     user: dict = Depends(verify_token)
 ):
-
     session_key = f"{user['user_id']}:{session_id}"
-
     store.pop(session_key, None)
-
     return {
         "message": "Chat history cleared successfully"
     }
