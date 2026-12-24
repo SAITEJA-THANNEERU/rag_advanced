@@ -1,3 +1,4 @@
+import logging
 import os
 import jwt
 
@@ -7,7 +8,8 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 load_dotenv()
 
-JWT_SECRET = os.getenv("RAG_INTERNAL_JWT_SECRET")
+logger = logging.getLogger("factoryops.auth")
+
 JWT_ALGORITHM = "HS256"
 
 EXPECTED_ISSUER = "factoryops-express"
@@ -15,13 +17,23 @@ EXPECTED_AUDIENCE = "factoryops-rag"
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-if not JWT_SECRET:
-    raise RuntimeError("RAG_INTERNAL_JWT_SECRET is missing")
+
+def is_jwt_configured() -> bool:
+    """Return True if RAG_INTERNAL_JWT_SECRET is set (never exposes secret)."""
+    return bool(os.getenv("RAG_INTERNAL_JWT_SECRET", "").strip())
 
 
 def verify_token(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)
 ):
+    jwt_secret = os.getenv("RAG_INTERNAL_JWT_SECRET", "").strip()
+    if not jwt_secret:
+        logger.error("Authentication rejected: RAG_INTERNAL_JWT_SECRET is missing")
+        raise HTTPException(
+            status_code=500,
+            detail="Authentication secret is not configured"
+        )
+
     if credentials is None:
         raise HTTPException(
             status_code=401,
@@ -31,7 +43,7 @@ def verify_token(
     try:
         payload = jwt.decode(
             credentials.credentials,
-            JWT_SECRET,
+            jwt_secret,
             algorithms=[JWT_ALGORITHM],
             issuer=EXPECTED_ISSUER,
             audience=EXPECTED_AUDIENCE,

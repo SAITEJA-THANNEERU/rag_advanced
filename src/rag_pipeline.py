@@ -1,9 +1,8 @@
 import json
+import logging
 import re
 
 from src.config import retriever, llm
-
-from langchain_core.runnables import RunnableLambda
 
 from src.chains import (
     contextualize_chain,
@@ -22,6 +21,8 @@ from src.live_data import (
     get_open_work_orders,
     query_paginated_listing,
 )
+
+logger = logging.getLogger("factoryops.rag")
 
 
 # ============================================================
@@ -672,8 +673,8 @@ def route_request(inputs):
             "input": question,
             "chat_history": history
         }).strip().upper()
-    except Exception as error:
-        print("Intent classification error:", type(error).__name__)
+    except Exception:
+        logger.exception("Intent classification error")
         return (
             "I couldn't determine the type of your request. "
             "Please try rephrasing your question."
@@ -715,4 +716,12 @@ def route_request(inputs):
 # 11. RAG CHAIN
 # ============================================================
 
-rag_chain = RunnableLambda(route_request)
+class _RagChain:
+    """Lightweight invocable wrapper around route_request (no import-time deps)."""
+
+    def invoke(self, inputs):
+        return route_request(inputs)
+
+
+rag_chain = _RagChain()
+

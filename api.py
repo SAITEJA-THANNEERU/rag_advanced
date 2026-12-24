@@ -1,4 +1,10 @@
 from collections import OrderedDict
+from contextlib import asynccontextmanager
+import logging
+import os
+import sys
+import threading
+import time
 from typing import List
 
 from dotenv import load_dotenv
@@ -8,10 +14,90 @@ from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from langchain_core.messages import HumanMessage, AIMessage
+from src.auth import is_jwt_configured, verify_token
 
-from src.auth import verify_token
-from src.rag_pipeline import rag_chain
+
+# ==========================================
+# LOGGING CONFIGURATION
+# ==========================================
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    stream=sys.stdout,
+)
+logger = logging.getLogger("factoryops.api")
+
+
+# ==========================================
+# LAZY RAG RUNTIME LOADER
+# ==========================================
+
+_rag_runtime = None
+_rag_runtime_lock = threading.Lock()
+
+
+def _get_rag_runtime():
+    """
+    Lazily import the RAG pipeline and LangChain message types on first /chat.
+
+    Keeps Uvicorn startup instant so Render binds to 0.0.0.0:$PORT immediately
+    without waiting for LangChain, Groq, Supabase, or PyTorch imports.
+    """
+    global _rag_runtime
+
+    if _rag_runtime is not None:
+        return _rag_runtime
+
+    with _rag_runtime_lock:
+        if _rag_runtime is not None:
+            return _rag_runtime
+
+        start = time.monotonic()
+        logger.info("Loading RAG pipeline runtime lazily on first chat request...")
+
+        from langchain_core.messages import HumanMessage, AIMessage
+        from src.rag_pipeline import rag_chain
+
+        _rag_runtime = (rag_chain, HumanMessage, AIMessage)
+        elapsed_ms = (time.monotonic() - start) * 1000
+        logger.info("RAG pipeline runtime loaded in %.1f ms", elapsed_ms)
+
+    return _rag_runtime
+
+
+# ==========================================
+# FASTAPI LIFESPAN (NON-BLOCKING DIAGNOSTICS)
+# ==========================================
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    from src.config import is_groq_configured
+    from src.supabase_client import is_supabase_configured
+
+    port = os.getenv("PORT", "unset")
+    logger.info(
+        "Startup diagnostics: python=%s pid=%s port=%s "
+        "env_jwt=%s env_groq=%s env_supabase=%s "
+        "lazy_embeddings=True lazy_llm=True lazy_supabase=True",
+        sys.version.split()[0],
+        os.getpid(),
+        port,
+        "set" if is_jwt_configured() else "MISSING",
+        "set" if is_groq_configured() else "MISSING",
+        "set" if is_supabase_configured() else "MISSING",
+    )
+
+    if not is_jwt_configured():
+        logger.warning("RAG_INTERNAL_JWT_SECRET is missing; /chat will reject requests with HTTP 500.")
+    if not is_groq_configured():
+        logger.warning("GROQ_API_KEY is missing; LLM calls will fail until configured.")
+    if not is_supabase_configured():
+        logger.warning("SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing; database calls will fail until configured.")
+
+    yield
+
+    logger.info("FactoryOps RAG API shutting down cleanly.")
 
 
 # ==========================================
@@ -21,7 +107,8 @@ from src.rag_pipeline import rag_chain
 app = FastAPI(
     title="FactoryOps Conversational RAG API",
     description="Authenticated FactoryOps RAG Backend",
-    version="2.1.0"
+    version="2.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -58,7 +145,7 @@ class ChatRequest(BaseModel):
 
 
 # ==========================================
-# HEALTH ENDPOINTS
+# HEALTH ENDPOINTS (ZERO MODEL/DB DEPENDENCY)
 # ==========================================
 
 @app.get("/")
@@ -140,9 +227,10 @@ def chat(
         chat_history = store[session_key]
 
         # ----------------------------------
-        # 4. Pass authenticated identity
-        #    into the RAG pipeline
+        # 4. Lazily load RAG pipeline & run
         # ----------------------------------
+
+        rag_chain, human_msg_cls, ai_msg_cls = _get_rag_runtime()
 
         answer = rag_chain.invoke({
             "input": question,
@@ -154,8 +242,8 @@ def chat(
         # 5. Update bounded conversation history
         # ----------------------------------
 
-        chat_history.append(HumanMessage(content=question))
-        chat_history.append(AIMessage(content=answer))
+        chat_history.append(human_msg_cls(content=question))
+        chat_history.append(ai_msg_cls(content=answer))
 
         if len(chat_history) > MAX_MESSAGES_PER_SESSION:
             store[session_key] = chat_history[-MAX_MESSAGES_PER_SESSION:]
@@ -173,8 +261,8 @@ def chat(
     except HTTPException:
         raise
 
-    except Exception as e:
-        print("Error processing chat request:", str(e))
+    except Exception:
+        logger.exception("Error processing chat request")
         raise HTTPException(
             status_code=500,
             detail="Error processing your question"
@@ -195,3 +283,4 @@ def clear_history(
     return {
         "message": "Chat history cleared successfully"
     }
+
